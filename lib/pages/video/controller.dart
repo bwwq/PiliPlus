@@ -33,10 +33,12 @@ import 'package:PiliPlus/models_new/video/video_detail/data.dart';
 import 'package:PiliPlus/models_new/video/video_detail/episode.dart' as ugc;
 import 'package:PiliPlus/models_new/video/video_pbp/data.dart';
 import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
+import 'package:PiliPlus/models_new/video/video_play_info/view_point.dart';
 import 'package:PiliPlus/models_new/video/video_stein_edgeinfo/data.dart';
 import 'package:PiliPlus/pages/audio/view.dart';
 import 'package:PiliPlus/pages/common/publish/publish_route.dart';
 import 'package:PiliPlus/pages/search/widgets/search_text.dart';
+import 'package:PiliPlus/pages/sponsor_block/ai_skip.dart';
 import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
 import 'package:PiliPlus/pages/video/download_panel/view.dart';
 import 'package:PiliPlus/pages/video/introduction/local/controller.dart';
@@ -50,6 +52,7 @@ import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/heart_beat_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
+import 'package:PiliPlus/plugin/pl_player/models/playback_fallback.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
@@ -66,7 +69,7 @@ import 'package:PiliPlus/utils/theme_utils.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:collection/collection.dart';
-import 'package:dio/dio.dart' show Options;
+import 'package:dio/dio.dart' show CancelToken, Options;
 import 'package:extended_nested_scroll_view/extended_nested_scroll_view.dart'
     show ExtendedNestedScrollViewState, NestedScrollPosition;
 import 'package:flutter/foundation.dart' show kDebugMode, compute;
@@ -586,7 +589,7 @@ class VideoDetailController extends GetxController
               padding: const .symmetric(horizontal: 8, vertical: 4),
               fontSize: 14,
               text: item is SegmentModel
-                  ? '跳过: ${item.segmentType.shortTitle}'
+                  ? '${item.isAi ? "AI " : ""}跳过${item.segmentType.shortTitle}'
                   : '上次看到第${(item as int) + 1}P，点击跳转',
               onTap: (_) {
                 if (item is int) {
@@ -687,6 +690,78 @@ class VideoDetailController extends GetxController
     return bestVideo ?? videoList.first;
   }
 
+  PlaybackUrls? _playbackUrls;
+
+  PlaybackUrls _candidates(Iterable<String> video, AudioItem? audio) => (
+    video: VideoUtils.getCdnUrls(video),
+    audio: audio == null
+        ? const ['']
+        : VideoUtils.getCdnUrls(audio.playUrls, isAudio: true),
+  );
+
+  void _selectUrls(Iterable<String> video, [AudioItem? audio]) {
+    final urls = _playbackUrls = _candidates(video, audio);
+    videoUrl = urls.video.first;
+    audioUrl = urls.audio.first;
+  }
+
+  Future<PlaybackUrls?> _reloadUrls() async {
+    final video = firstVideo;
+    final audioId = currentAudioQa?.code;
+    final result = await _getVideoUrl(video.id);
+    if (result case Success(:final response)) {
+      if (data.dash == null) {
+        final durl = response.durl?.singleOrNull;
+        if (durl != null && durl.playUrls.isNotEmpty) {
+          return _candidates(durl.playUrls, null);
+        }
+        return null;
+      }
+      final dash = response.dash;
+      final freshVideo = dash?.video?.firstWhereOrNull(
+        (item) => item.id == video.id && item.codecs == video.codecs,
+      );
+      final freshAudio = dash?.audio?.firstWhereOrNull(
+        (item) => item.id == audioId,
+      );
+      if (freshVideo == null ||
+          freshVideo.playUrls.isEmpty ||
+          (audioId != null &&
+              (freshAudio == null || freshAudio.playUrls.isEmpty))) {
+        return null;
+      }
+      return _candidates(freshVideo.playUrls, freshAudio);
+    }
+    return null;
+  }
+
+  NetworkSource _networkSource() {
+    final urls = _playbackUrls;
+    if (urls == null) {
+      return NetworkSource(videoSource: videoUrl!, audioSource: audioUrl);
+    }
+    final requestedCid = cid.value;
+    var activeUrls = urls;
+    return NetworkSource(
+      videoSource: videoUrl!,
+      audioSource: audioUrl,
+      fallback: PlaybackFallback(
+        urls,
+        reload: _reloadUrls,
+        isCurrent: () =>
+            !isClosed &&
+            cid.value == requestedCid &&
+            _playbackUrls == activeUrls &&
+            PlPlayerController.playOwner?.tag == heroTag,
+        onSelected: (pair, candidates) {
+          _playbackUrls = activeUrls = candidates;
+          videoUrl = pair.video;
+          audioUrl = pair.audio;
+        },
+      ),
+    );
+  }
+
   /// 更新画质、音质
   void updatePlayer() {
     final currentVideoQa = this.currentVideoQa.value;
@@ -698,16 +773,12 @@ class VideoDetailController extends GetxController
       ..buffered.value = 0;
 
     firstVideo = findVideoByQa(currentVideoQa.code, setCodecs: true);
-    videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
-
-    /// 根据currentAudioQa 重新设置audioUrl
-    if (currentAudioQa != null) {
-      final firstAudio = data.dash!.audio!.firstWhere(
-        (i) => i.id == currentAudioQa!.code,
-        orElse: () => data.dash!.audio!.first,
-      );
-      audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
-    }
+    final audio =
+        data.dash!.audio?.firstWhereOrNull(
+          (item) => item.id == currentAudioQa?.code,
+        ) ??
+        data.dash!.audio?.firstOrNull;
+    _selectUrls(firstVideo.playUrls, audio);
 
     playerInit();
   }
@@ -740,10 +811,7 @@ class VideoDetailController extends GetxController
               isMp4: entry.mediaType == 1,
               hasDashAudio: entry.hasDashAudio,
             )
-          : NetworkSource(
-              videoSource: videoUrl!,
-              audioSource: audioUrl,
-            ),
+          : _networkSource(),
       seekTo: seek,
       duration: data.timeLength == null
           ? null
@@ -901,6 +969,8 @@ class VideoDetailController extends GetxController
       final dash = data.dash;
       if (dash == null) {
         if (data.durl case final durl?) {
+          currentAudioQa = null;
+          _playbackUrls = null;
           // it will cause all files to be opened simultaneously
           if (durl.length > 1) {
             // TODO: refa
@@ -911,7 +981,7 @@ class VideoDetailController extends GetxController
             }
             videoUrl = sb.toString();
           } else {
-            videoUrl = VideoUtils.getCdnUrl(durl.single.playUrls);
+            _selectUrls(durl.single.playUrls);
           }
 
           audioUrl = '';
@@ -969,7 +1039,6 @@ class VideoDetailController extends GetxController
       currentDecodeFormats = targetDecode;
       currentVideoQa.value = VideoQuality.fromCode(targetQuality);
       _setVideoHeight();
-      videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
 
       AudioItem? firstAudio;
       final audioList = dash.audio;
@@ -978,11 +1047,11 @@ class VideoDetailController extends GetxController
           audioList,
           plPlayerController.cacheAudioQa,
         );
-        audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
         currentAudioQa = AudioQuality.fromCode(firstAudio.id);
       } else {
-        audioUrl = '';
+        currentAudioQa = null;
       }
+      _selectUrls(firstVideo.playUrls, firstAudio);
       await initPlayerIfNeeded(autoFullScreenFlag);
     } else {
       _autoPlay.value = false;
@@ -1142,7 +1211,44 @@ class VideoDetailController extends GetxController
 
   late bool continuePlayingPart = Pref.continuePlayingPart;
 
+  CancelToken? _aiRequest;
+
+  Future<void> _detectAds(List<ViewPoint>? chapters) async {
+    final duration = timeLength;
+    if (!isUgc || isFileSource || duration == null || duration < 12000) return;
+    final config = AiSkipConfig.current;
+    if (!config.enabled || config.endpoint == null) return;
+    final id = cid.value;
+    _aiRequest?.cancel();
+    final token = _aiRequest = CancelToken();
+    try {
+      final detail = ugcIntroCtr.videoDetail.value;
+      final ranges = await AiSkip.detect(
+        config: config,
+        cid: id,
+        duration: duration,
+        title: detail.title ?? '',
+        description: detail.desc ?? '',
+        tracks: subtitles.toList(),
+        chapters: chapters,
+        token: token,
+      );
+      if (isClosed || token.isCancelled || cid.value != id ||
+          PlPlayerController.playOwner?.tag != heroTag ||
+          !AiSkipConfig.current.enabled) {
+        return;
+      }
+      handleAiSegments(ranges, duration, config.automatic);
+    } catch (_) {
+      if (!token.isCancelled && !isClosed &&
+          PlPlayerController.playOwner?.tag == heroTag) {
+        SmartDialog.showToast('AI 广告识别失败，请检查接口配置');
+      }
+    }
+  }
+
   Future<void> _queryPlayInfo() async {
+    final requestedCid = cid.value;
     vttSubtitles.clear();
     vttSubtitlesIndex.value = 0;
     if (plPlayerController.showViewPoints) {
@@ -1154,6 +1260,7 @@ class VideoDetailController extends GetxController
       seasonId: seasonId,
       epId: epId,
     );
+    if (isClosed || requestedCid != cid.value) return;
     if (res case Success(:final response)) {
       // interactive video
       if (isUgc && graphVersion == null) {
@@ -1197,6 +1304,7 @@ class VideoDetailController extends GetxController
         _setSubtitle(sub);
       } else if (!Accounts.main.isLogin) {
         final res = await DmGrpc.dmView(aid, cid.value);
+        if (isClosed || requestedCid != cid.value) return;
         if (res case Success(:final response)) {
           if (DmGrpc.dmViewToSubtitle(response) case final sub?
               when (sub.isNotEmpty)) {
@@ -1206,6 +1314,7 @@ class VideoDetailController extends GetxController
           res.toast();
         }
       }
+      unawaited(_detectAds(response.viewPoints));
     }
   }
 
@@ -1262,6 +1371,7 @@ class VideoDetailController extends GetxController
 
   @override
   void onClose() {
+    _aiRequest?.cancel();
     cid.close();
     if (isFileSource) {
       cacheLocalProgress();
@@ -1279,12 +1389,14 @@ class VideoDetailController extends GetxController
   }
 
   void onReset({bool isStein = false}) {
+    _aiRequest?.cancel();
     if (isFileSource) {
       cacheLocalProgress();
     }
 
     playedTime = null;
     defaultST = null;
+    _playbackUrls = null;
     videoUrl = null;
     audioUrl = null;
 
@@ -1579,6 +1691,7 @@ class VideoDetailController extends GetxController
           TextButton(
             onPressed: () {
               Get.back();
+              _playbackUrls = null;
               this.videoUrl = videoUrl;
               this.audioUrl = audioUrl;
               playerInit();

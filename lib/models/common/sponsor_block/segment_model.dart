@@ -12,6 +12,7 @@ class SegmentModel implements Comparable<SegmentModel> {
     required this.skipType,
   });
   final String uuid;
+  bool get isAi => uuid.startsWith('ai:');
   final SegmentType segmentType;
   final (int, int) segment;
   final SkipType skipType;

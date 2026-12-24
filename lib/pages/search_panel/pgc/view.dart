@@ -1,6 +1,8 @@
 import 'package:PiliPlus/common/skeleton/media_bangumi.dart';
 import 'package:PiliPlus/common/sliver_single_child_delegate.dart';
+import 'package:PiliPlus/models/common/search/search_type.dart';
 import 'package:PiliPlus/models/search/result.dart';
+import 'package:PiliPlus/pages/search_result/regional_bangumi.dart';
 import 'package:PiliPlus/pages/search_panel/controller.dart';
 import 'package:PiliPlus/pages/search_panel/pgc/widgets/item.dart';
 import 'package:PiliPlus/pages/search_panel/view.dart';
@@ -51,7 +53,16 @@ class _SearchPgcPanelState
   );
 
   @override
-  Widget buildList(List<SearchPgcItemModel> list) {
+  Widget buildEmpty() => buildList(const []);
+
+  @override
+  Widget buildList(List<SearchPgcItemModel> original) {
+    final regional = controller.searchResultController?.regional;
+    final list = widget.searchType == SearchType.media_bangumi &&
+            regional != null && regional.isNotEmpty
+        ? RegionalBangumi.merge(original, regional)
+        : original;
+    if (list.isEmpty) return super.buildEmpty();
     return SliverGrid.builder(
       gridDelegate: gridDelegate,
       itemBuilder: (BuildContext context, int index) {

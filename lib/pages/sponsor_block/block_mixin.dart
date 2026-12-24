@@ -9,6 +9,7 @@ import 'package:PiliPlus/models/common/sponsor_block/segment_model.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
 import 'package:PiliPlus/models/common/sponsor_block/skip_type.dart';
 import 'package:PiliPlus/models_new/sponsor_block/segment_item.dart';
+import 'package:PiliPlus/pages/sponsor_block/ai_skip.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:easy_debounce/easy_throttle.dart';
@@ -23,7 +24,8 @@ mixin BlockConfigMixin {
   late final pgcSkipType = Pref.pgcSkipType;
   late final enablePgcSkip = pgcSkipType != SkipType.disable;
   late final enableSponsorBlock = Pref.enableSponsorBlock;
-  late final enableBlock = enableSponsorBlock || enablePgcSkip;
+  bool get enableBlock =>
+      enableSponsorBlock || enablePgcSkip || AiSkipConfig.current.enabled;
   late final blockColor = Pref.blockColor;
   late final blockLimit = Pref.blockLimit * 1000;
   late final blockSettings = Pref.blockSettings;
@@ -37,6 +39,8 @@ mixin BlockConfigMixin {
 
 mixin BlockMixin on GetxController {
   int? _lastBlockPos;
+  int _blockGeneration = 0;
+  int _listenerGeneration = 0;
   BlockConfigMixin get blockConfig;
   StreamSubscription<Duration>? _blockListener;
   StreamSubscription<Duration>? get blockListener => _blockListener;
@@ -65,7 +69,9 @@ mixin BlockMixin on GetxController {
   }) async {
     resetBlock();
 
+    final generation = _blockGeneration;
     final result = await SponsorBlock.getSkipSegments(bvid: bvid, cid: cid);
+    if (isClosed || generation != _blockGeneration) return;
     switch (result) {
       case Success<List<SegmentItemModel>>(:final response):
         handleSBData(response);
@@ -77,14 +83,44 @@ mixin BlockMixin on GetxController {
     }
   }
 
-  Future<void> initSkip() async {
-    if (isClosed) return;
-    if (_segmentList.isNotEmpty) {
-      _blockListener?.cancel();
-      await player?.stream.buffer.first;
-      if (isClosed) return;
-      _blockListener = player?.stream.position.listen(_onPosChanged);
+  Future<void> initSkip({bool immediate = false}) async {
+    if (isClosed || _segmentList.isEmpty) return;
+    cancelBlockListener();
+    final generation = _listenerGeneration;
+    final active = player;
+    if (active == null) return;
+    if (!immediate) await active.stream.buffer.first;
+    if (isClosed || generation != _listenerGeneration) return;
+    _blockListener = active.stream.position.listen(_onPosChanged);
+  }
+
+  void handleAiSegments(List<AdRange> ranges, int duration, bool automatic) {
+    if (isClosed || ranges.isEmpty || duration <= 0) return;
+    for (final range in ranges) {
+      if (_segmentList.any((item) =>
+          item.segment.$1 < range.end && item.segment.$2 > range.start)) {
+        continue;
+      }
+      _segmentList.add(SegmentModel(
+        uuid: 'ai:${range.start}:${range.end}',
+        segmentType: SegmentType.values.byName(range.category),
+        segment: (range.start, range.end),
+        skipType: automatic ? SkipType.skipOnce : SkipType.skipManually,
+      ));
     }
+    _updateSegments(duration);
+    if (_blockListener == null) initSkip(immediate: true);
+  }
+
+  void _updateSegments(num duration) {
+    _segmentList.sort();
+    segmentProgressList.assignAll(
+      _segmentList.map((item) => Segment(
+        start: (item.segment.$1 / duration).clamp(0.0, 1.0),
+        end: (item.segment.$2 / duration).clamp(0.0, 1.0),
+        color: blockConfig._getColor(item.segmentType),
+      )),
+    );
   }
 
   void _onPosChanged(Duration position) {
@@ -159,18 +195,13 @@ mixin BlockMixin on GetxController {
               ),
         );
 
-        // _segmentProgressList
-        segmentProgressList.addAll(
-          _segmentList.map((e) {
-            double start = (e.segment.$1 / duration).clamp(0.0, 1.0);
-            double end = (e.segment.$2 / duration).clamp(0.0, 1.0);
-            return Segment(
-              start: start,
-              end: end,
-              color: blockConfig._getColor(e.segmentType),
-            );
-          }),
-        );
+        // Prefer community timings even when their request finishes last.
+        final community = _segmentList.where((item) => !item.isAi).toList();
+        _segmentList.removeWhere((item) =>
+            item.isAi && community.any((other) =>
+              other.segment.$1 < item.segment.$2 &&
+              other.segment.$2 > item.segment.$1));
+        _updateSegments(duration);
 
         if (_blockListener == null && (autoPlay || preInitPlayer)) {
           initSkip();
@@ -225,9 +256,9 @@ mixin BlockMixin on GetxController {
 
   void _skipToast(SegmentModel item) {
     if (autoPlay && Pref.blockToast) {
-      _showBlockToast('已跳过${item.segmentType.shortTitle}片段');
+      _showBlockToast('${item.isAi ? "AI " : ""}已跳过${item.segmentType.shortTitle}片段');
     }
-    if (isBlock && Pref.blockTrack) {
+    if (!item.isAi && isBlock && Pref.blockTrack) {
       SponsorBlock.viewedVideoSponsorTime(item.uuid);
     }
   }
@@ -356,7 +387,7 @@ mixin BlockMixin on GetxController {
               (item) => ListTile(
                 onTap: () {
                   Get.back();
-                  if (isBlock) {
+                  if (isBlock && !item.isAi) {
                     _showVoteDialog(item);
                   }
                 },
@@ -377,7 +408,7 @@ mixin BlockMixin on GetxController {
                         style: const TextStyle(fontSize: 14, height: 1),
                       ),
                       TextSpan(
-                        text: ' ${item.segmentType.title}',
+                        text: ' ${item.isAi ? "AI · " : ""}${item.segmentType.title}',
                         style: const TextStyle(fontSize: 14, height: 1),
                       ),
                     ],
@@ -437,6 +468,7 @@ mixin BlockMixin on GetxController {
   }
 
   void cancelBlockListener() {
+    _listenerGeneration++;
     if (_blockListener != null) {
       _blockListener!.cancel();
       _blockListener = null;
@@ -444,6 +476,7 @@ mixin BlockMixin on GetxController {
   }
 
   void resetBlock() {
+    _blockGeneration++;
     cancelBlockListener();
     _lastBlockPos = null;
     videoLabel?.value = '';
@@ -479,9 +512,7 @@ mixin BlockMixin on GetxController {
   @override
   void onClose() {
     _stopSkipTimer();
-    if (blockConfig.enableBlock) {
-      resetBlock();
-    }
+    resetBlock();
     super.onClose();
   }
 }

@@ -197,7 +197,7 @@ class OnlineAudioController extends GetxController
         }
         position.value = 0;
         final audio = audios.findTargetMedia((e) => e.id, cacheAudioQa);
-        onOpenMedia(VideoUtils.getCdnUrl(audio.playUrls));
+        onOpenMedia(VideoUtils.getCdnUrl(audio.playUrls, isAudio: true));
       } else if (playInfo.hasPlayUrl()) {
         final playUrl = playInfo.playUrl;
         final durls = playUrl.durl;
@@ -206,7 +206,7 @@ class OnlineAudioController extends GetxController
         }
         final durl = durls.first;
         position.value = 0;
-        onOpenMedia(VideoUtils.getCdnUrl(durl.playUrls));
+        onOpenMedia(VideoUtils.getCdnUrl(durl.playUrls, isAudio: true));
       }
     }
   }

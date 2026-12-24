@@ -73,13 +73,15 @@ abstract class CommonSearchPanelState<
       Success(:final response) =>
         response != null && response.isNotEmpty
             ? buildList(response)
-            : HttpError(onReload: controller.onReload),
+            : buildEmpty(),
       Error(:final errMsg) => HttpError(
         errMsg: errMsg,
         onReload: controller.onReload,
       ),
     };
   }
+
+  Widget buildEmpty() => HttpError(onReload: controller.onReload);
 
   Widget? buildHeader() => null;
 

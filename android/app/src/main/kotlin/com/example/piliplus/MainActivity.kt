@@ -5,8 +5,26 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager.LayoutParams
 import com.ryanheise.audioservice.AudioServiceActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : AudioServiceActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "piliplus/search")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "traditional" || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    result.notImplemented()
+                } else {
+                    val text = call.arguments as? String ?: ""
+                    result.success(runCatching {
+                        android.icu.text.Transliterator.getInstance("Simplified-Traditional")
+                            .transliterate(text)
+                    }.getOrDefault(text))
+                }
+            }
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (AndroidHelper.isFoldable) {

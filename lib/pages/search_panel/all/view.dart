@@ -49,6 +49,13 @@ class _SearchAllPanelState
   }
 
   @override
+  Widget buildEmpty() {
+    final media = controller.combinedMedia;
+    if (media == null || media.isEmpty) return super.buildEmpty();
+    return _buildPgc(media);
+  }
+
+  @override
   Widget buildList(List<SearchVideoItemModel> list) {
     return SliverMainAxisGroup(
       slivers: [
@@ -71,8 +78,8 @@ class _SearchAllPanelState
             child: SearchAllUserItem(item: e),
           );
         }),
-        if (controller.searchMedia != null) ...[
-          _buildPgc(controller.searchMedia!),
+        if (controller.combinedMedia case final media? when media.isNotEmpty) ...[
+          _buildPgc(media),
           SliverToBoxAdapter(
             child: Divider(
               height: 14,

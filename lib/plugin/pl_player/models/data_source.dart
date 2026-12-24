@@ -1,3 +1,4 @@
+import 'package:PiliPlus/plugin/pl_player/models/playback_fallback.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:path/path.dart' as path;
 
@@ -12,9 +13,12 @@ sealed class DataSource {
 }
 
 class NetworkSource extends DataSource {
+  final PlaybackFallback? fallback;
+
   NetworkSource({
     required super.videoSource,
     required super.audioSource,
+    this.fallback,
   });
 }
 

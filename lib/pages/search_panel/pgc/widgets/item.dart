@@ -3,6 +3,8 @@ import 'package:PiliPlus/common/widgets/badge.dart';
 import 'package:PiliPlus/common/widgets/image/image_save.dart';
 import 'package:PiliPlus/common/widgets/image/network_img_layer.dart';
 import 'package:PiliPlus/models/search/result.dart';
+import 'package:PiliPlus/pages/search_result/regional_bangumi.dart';
+import 'package:PiliPlus/utils/app_scheme.dart';
 import 'package:PiliPlus/utils/date_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
@@ -28,7 +30,18 @@ class SearchPgcItem extends StatelessWidget {
     return Material(
       type: MaterialType.transparency,
       child: InkWell(
-        onTap: () => PageUtils.viewPgc(seasonId: item.seasonId),
+        onTap: () {
+          final result = item;
+          if (result is RegionalBangumi && result.seasonId == null) {
+            if (result.episodeId != null) {
+              PageUtils.viewPgc(epId: result.episodeId, openSeason: true);
+            } else {
+              PiliScheme.videoPush(result.aid, null);
+            }
+          } else {
+            PageUtils.viewPgc(seasonId: result.seasonId);
+          }
+        },
         onLongPress: onLongPress,
         onSecondaryTap: PlatformUtils.isMobile ? null : onLongPress,
         child: Padding(
@@ -62,6 +75,8 @@ class SearchPgcItem extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text.rich(
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       TextSpan(
                         children: item.title
                             .map(
@@ -78,30 +93,40 @@ class SearchPgcItem extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    Text('评分:${item.mediaScore?['score']}', style: style),
-                    Text.rich(
-                      style: style,
-                      TextSpan(
-                        children: [
-                          if (item.areas?.isNotEmpty == true)
-                            TextSpan(text: '${item.areas!}  ·  '),
-                          TextSpan(
-                            text: DateFormatUtils.dateFormat(item.pubtime),
-                          ),
-                        ],
+                    if (item is RegionalBangumi) ...[
+                      Text(item.indexShow!, style: style),
+                      const SizedBox(height: 6),
+                      Text(
+                        '查看剧集',
+                        style: style.copyWith(color: theme.colorScheme.primary),
                       ),
-                    ),
-                    Text.rich(
-                      style: style,
-                      TextSpan(
-                        children: [
-                          if (item.styles?.isNotEmpty == true)
-                            TextSpan(text: '${item.styles!}  ·  '),
-                          if (item.indexShow?.isNotEmpty == true)
-                            TextSpan(text: item.indexShow!),
-                        ],
+                    ] else ...[
+                      if (item.mediaScore?['score'] != null)
+                        Text('评分 ${item.mediaScore!['score']}', style: style),
+                      Text.rich(
+                        style: style,
+                        TextSpan(
+                          children: [
+                            if (item.areas?.isNotEmpty == true)
+                              TextSpan(text: '${item.areas!}  ·  '),
+                            TextSpan(
+                              text: DateFormatUtils.dateFormat(item.pubtime),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
+                      Text.rich(
+                        style: style,
+                        TextSpan(
+                          children: [
+                            if (item.styles?.isNotEmpty == true)
+                              TextSpan(text: '${item.styles!}  ·  '),
+                            if (item.indexShow?.isNotEmpty == true)
+                              TextSpan(text: item.indexShow!),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

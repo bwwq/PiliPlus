@@ -85,6 +85,10 @@ class SearchPanelController<R extends SearchNumData<T>, T>
   @override
   bool customHandleResponse(bool isRefresh, Success<R> response) {
     if (isRefresh) {
+      if (response.response case SearchPgcData data
+          when searchType == SearchType.media_bangumi) {
+        searchResultController?.firstPage = data.list?.toList();
+      }
       searchResultController?.count[searchType.index] =
           response.response.numResults ?? 0;
     }

@@ -26,6 +26,7 @@ import 'package:PiliPlus/plugin/pl_player/models/fullscreen_mode.dart';
 import 'package:PiliPlus/plugin/pl_player/models/heart_beat_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
+import 'package:PiliPlus/plugin/pl_player/models/playback_fallback.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
@@ -54,7 +55,6 @@ import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:archive/archive.dart' show getCrc32;
 import 'package:canvas_danmaku/canvas_danmaku.dart';
-import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart'
     show DeviceOrientation, HapticFeedback, KeyDownEvent;
@@ -140,6 +140,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       Pref.continuePlayInBackground.obs;
 
   bool _autoPlay = false;
+  bool _resumeOnRetry = false;
+  Timer? _retryTimer;
+  String _retryError = '';
 
   // 记录历史记录
   int? _aid;
@@ -729,6 +732,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     int? rotate,
   }) async {
     try {
+      _cancelRetry();
       _processing = true;
       this.isLive = isLive;
       _videoType = videoType ?? VideoType.ugc;
@@ -759,6 +763,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (_playerCount == 0) {
         return;
       }
+      _resumeOnRetry = autoplay;
       // 配置Player 音轨、字幕等等
       await _createVideoController(dataSource, seekTo, volume, rotate);
 
@@ -932,33 +937,126 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       'video-rotate': ?rotate?.toString(),
     };
 
-    String video = dataSource.videoSource;
-    if (dataSource.audioSource case final audio? when (audio.isNotEmpty)) {
-      if (onlyPlayAudio.value) {
-        video = audio;
-      } else {
-        // dely_open need provide length
-        video =
-            ('edl://'
-            '!no_chapters;'
-            // '!delay_open,media_type=video;'
-            '%${isFileSource ? utf8.encode(video).length : video.length}%$video;'
-            '!new_stream;!no_chapters;'
-            // '!delay_open,media_type=audio;'
-            '%${isFileSource ? utf8.encode(audio).length : audio.length}%$audio');
-      }
+    if (dataSource.audioSource?.isNotEmpty == true) {
       audioFilterExtras(volume, map: extras);
     }
 
     assert(!isLive || seekTo == null);
-    await player.open(
+    await _openMedia(
+      player,
+      dataSource,
       Media(
-        video,
+        _mediaUri(dataSource),
         start: seekTo,
         extras: extras.isEmpty ? null : extras,
       ),
       play: false,
     );
+  }
+
+  String _mediaUri(DataSource source) {
+    final video = source.videoSource;
+    final audio = source.audioSource;
+    if (audio == null || audio.isEmpty) return video;
+    if (onlyPlayAudio.value) return audio;
+    return 'edl://!no_chapters;'
+        '%${utf8.encode(video).length}%$video;'
+        '!new_stream;!no_chapters;'
+        '%${utf8.encode(audio).length}%$audio';
+  }
+
+  Future<void> _openMedia(
+    NativePlayer player,
+    DataSource source,
+    Media media, {
+    required bool play,
+  }) async {
+    try {
+      await player.open(media, play: play);
+    } catch (error) {
+      if (!identical(source, dataSource) ||
+          source is! NetworkSource ||
+          source.fallback == null) {
+        rethrow;
+      }
+      _scheduleRetry(player, source, media, error.toString());
+    }
+  }
+
+  void _cancelRetry() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _retryError = '';
+  }
+
+  void _scheduleRetry(
+    NativePlayer player,
+    NetworkSource source,
+    Media media,
+    String error,
+  ) {
+    final fallback = source.fallback;
+    if (fallback == null || _playerCount == 0) return;
+    // mpv often reports DNS/HTTP, the failed track and the EDL in one burst.
+    // Prefer the individual URL so we can keep the other track.
+    if (_retryTimer != null) {
+      if (!error.contains('edl://') &&
+          (error.contains(source.videoSource) ||
+              (source.audioSource?.isNotEmpty == true &&
+                  error.contains(source.audioSource!)))) {
+        _retryError = error;
+      }
+      return;
+    }
+    _retryError = error;
+    final position = player.state.position;
+    bool isCurrent() =>
+        !isLive &&
+        _playerCount > 0 &&
+        identical(dataSource, source) &&
+        identical(_videoPlayerController, player);
+    _retryTimer = Timer(const Duration(milliseconds: 750), () async {
+      if (!isCurrent() || !fallback.isCurrent() || player.state.position > position) {
+        _cancelRetry();
+        return;
+      }
+      PlaybackPair? pair;
+      try {
+        pair = await fallback.next(
+          (video: source.videoSource, audio: source.audioSource ?? ''),
+          _retryError,
+          audioOnly: onlyPlayAudio.value,
+        );
+      } catch (error) {
+        if (kDebugMode) debugPrint('playurl reload failed: $error');
+      }
+      if (!isCurrent()) return;
+      _cancelRetry();
+      if (!fallback.isCurrent() || player.state.position > position) return;
+      if (pair == null) {
+        dataStatus.value = .error;
+        SmartDialog.showToast('视频链接打开失败，请稍后重试');
+        return;
+      }
+      final next = NetworkSource(
+        videoSource: pair.video,
+        audioSource: pair.audio,
+        fallback: fallback,
+      );
+      fallback.onSelected(pair, fallback.urls);
+      dataSource = next;
+      SmartDialog.showToast('视频链接打开失败，正在切换线路');
+      final resume = player.state.position;
+      await _openMedia(
+        player,
+        next,
+        media.copyWith(
+          uri: _mediaUri(next),
+          start: resume > Duration.zero ? resume : media.start,
+        ),
+        play: _resumeOnRetry,
+      );
+    });
   }
 
   Future<void>? refreshPlayer() {
@@ -1134,30 +1232,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           }
           return;
         }
-        if (event.startsWith("Failed to open https://") ||
-            event.startsWith("Can not open external file https://") ||
-            //tcp: ffurl_read returned 0xdfb9b0bb
-            //tcp: ffurl_read returned 0xffffff99
-            event.startsWith('tcp: ffurl_read returned ')) {
-          EasyThrottle.throttle(
-            'controllerStream.error.listen',
-            const Duration(milliseconds: 10000),
-            () => Timer(const Duration(milliseconds: 3000), () {
-              // if (kDebugMode) {
-              //   debugPrint("isBuffering.value: ${isBuffering.value}");
-              // }
-              // if (kDebugMode) {
-              //   debugPrint("_buffered.value: ${_buffered.value}");
-              // }
-              if (isBuffering.value && buffered.value == 0) {
-                SmartDialog.showToast(
-                  '视频链接打开失败，重试中',
-                  displayTime: const Duration(milliseconds: 500),
-                );
-                refreshPlayer();
-              }
-            }),
-          );
+        if (isPlaybackNetworkError(event)) {
+          if (dataSource case final NetworkSource source
+              when player.current.isNotEmpty) {
+            _scheduleRetry(player, source, player.current.last, event);
+          }
         } else if (event.startsWith('Could not open codec')) {
           SmartDialog.showToast('无法加载解码器, $event，可能会切换至软解');
         } else if (!onlyPlayAudio.value) {
@@ -1222,6 +1301,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 播放视频
   Future<void> play({bool repeat = false, bool hideControls = true}) async {
     if (_playerCount == 0) return;
+    _resumeOnRetry = true;
     // 播放时自动隐藏控制条
     if (hideControls) controls = false;
     // repeat为true，将从头播放
@@ -1238,6 +1318,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 暂停播放
   Future<void> pause({bool notify = true, bool isInterrupt = false}) async {
+    _resumeOnRetry = false;
     await _videoPlayerController?.pause();
     playerStatus = .paused;
 
@@ -1656,6 +1737,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
 
     _playerCount = 0;
+    _cancelRetry();
     if (removeSafeArea) {
       showSystemBar();
     }

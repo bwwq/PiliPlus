@@ -14,7 +14,9 @@ import 'package:PiliPlus/models/common/sponsor_block/skip_type.dart';
 import 'package:PiliPlus/pages/common/slide/common_slide_page.dart';
 import 'package:PiliPlus/pages/home/controller.dart';
 import 'package:PiliPlus/pages/setting/models/model.dart';
+import 'package:PiliPlus/pages/setting/widgets/ai_skip_dialog.dart';
 import 'package:PiliPlus/pages/setting/widgets/slider_dialog.dart';
+import 'package:PiliPlus/pages/sponsor_block/ai_skip.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
@@ -72,6 +74,16 @@ List<SettingsModel> get extraSettings => [
       setKey: SettingBoxKey.enableSponsorBlock,
       onTap: (context) => Get.toNamed('/sponsorBlock'),
     ),
+  ),
+  NormalModel(
+    title: 'AI 跳过广告',
+    leading: const Icon(Icons.auto_awesome_outlined),
+    getSubtitle: () {
+      final config = AiSkipConfig.current;
+      if (!config.enabled) return '未启用，点击填写 API Base 和 Key';
+      return '${config.model} · ${config.automatic ? "自动跳过一次" : "手动跳过"}';
+    },
+    onTap: showAiSkipDialog,
   ),
   PopupModel<SkipType>(
     title: '番剧片头/片尾跳过类型',

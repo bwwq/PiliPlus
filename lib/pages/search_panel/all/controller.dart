@@ -1,7 +1,9 @@
 import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/models/common/search/video_search_type.dart';
 import 'package:PiliPlus/models/search/result.dart';
 import 'package:PiliPlus/models/search/search_esports.dart';
 import 'package:PiliPlus/pages/search_panel/video/controller.dart';
+import 'package:PiliPlus/pages/search_result/regional_bangumi.dart';
 
 class SearchAllController extends SearchVideoController with SearchVideoMixin {
   SearchAllController({
@@ -12,6 +14,15 @@ class SearchAllController extends SearchVideoController with SearchVideoMixin {
 
   List<SearchUser>? searchUser;
   List<SearchPgcItemModel>? searchMedia;
+
+  List<SearchPgcItemModel>? get combinedMedia {
+    final extra = searchResultController?.regional;
+    if (selectedType.value != ArchiveFilterType.totalrank ||
+        extra == null || extra.isEmpty) {
+      return searchMedia;
+    }
+    return RegionalBangumi.merge(searchMedia, extra);
+  }
   List<SearchActivity>? searchActivity;
   SearchEsports? searchEsports;
 

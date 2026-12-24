@@ -601,6 +601,7 @@ abstract final class PageUtils {
   static Future<void> viewPgc({
     Object? seasonId,
     int? epId,
+    bool openSeason = false,
     int? progress, // milliseconds
     bool off = false,
     bool viewLater = false,
@@ -611,7 +612,7 @@ abstract final class PageUtils {
       SmartDialog.dismiss();
       if (res case Success(:final response)) {
         final (EpisodeItem? episode, int? sectionIndex) = response.findEpisode(
-          epId,
+          openSeason ? null : epId,
         );
 
         if (episode != null) {
